@@ -596,16 +596,20 @@ def main():
     scroll_direction, scroll_shown_at = "", 0.0
     fps = None
     previous_time = None
+    no_hand_since = None
+    hint_printed = False
 
     try:
         if not camera.isOpened():
             raise SystemExit("Camera unavailable. Check camera permissions and --camera.")
+        print(f"Camera {args.camera} opened. Model: {args.model.resolve()}", flush=True)
         with vision.HandLandmarker.create_from_options(options) as detector:
             while True:
                 ok, frame = camera.read()
                 if not ok:
                     raise SystemExit("Could not read a webcam frame.")
                 frame = cv2.flip(frame, 1)
+                dark = frame.mean() < 8  # all-black frames: no camera permission or wrong camera
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 now = time.monotonic()
                 if previous_time is not None and now > previous_time:
@@ -618,6 +622,8 @@ def main():
                 gesture = "missing"
                 height, width = frame.shape[:2]
                 hand = result.hand_landmarks[0] if result.hand_world_landmarks else None
+                if hand is not None or no_hand_since is None:
+                    no_hand_since = None if hand is not None else now
                 pinch = None
                 if hand is not None:
                     world = result.hand_world_landmarks[0]
@@ -700,6 +706,17 @@ def main():
                     lines = [f"{mode} | {gesture} | Last: {last_action}", f"FPS {fps:.0f}" if fps else "FPS -"]
                     draw_overlay(cv2, frame, status, lines, hand)
 
+                hint = None
+                if dark:
+                    hint = "Camera image is black: check camera permission or try --camera 1"
+                elif no_hand_since is not None and now - no_hand_since > 3:
+                    hint = "No hand found: show your whole hand 30-80 cm from the camera in good light"
+                if hint:
+                    cv2.putText(frame, hint, (12, height - 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3)
+                    cv2.putText(frame, hint, (12, height - 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (80, 220, 255), 1)
+                    if not hint_printed:
+                        print(hint, flush=True)
+                        hint_printed = True
                 cv2.imshow("Gesture Presenter (Esc to quit)", frame)
                 key = cv2.waitKey(1) & 0xFF
                 if key == 27:
