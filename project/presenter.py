@@ -100,12 +100,12 @@ class TrackpadGate:
             self.apart_since = now
         if self.apart_since is not None and now - self.apart_since >= CLICK_REARM:
             self.pinch_since = None
-            if self.mode == "point":
+            if self.mode in {"point", "scroll"}:
                 self.click_ready = True
 
         if gesture in {"aim", "pinch"}:
             # Click preparation never changes the mode and never moves the pointer.
-            if gesture == "pinch" and self.mode == "point" and self.click_ready \
+            if gesture == "pinch" and self.mode in {"point", "scroll"} and self.click_ready \
                     and now - self.pinch_since >= CLICK_HOLD:
                 self.click_ready = False
                 self.clicked_at = now
@@ -126,14 +126,14 @@ class TrackpadGate:
             return None
 
         self.mode = gesture
-        self.click_ready = gesture == "point"
+        self.click_ready = True
         return gesture
 
     @property
     def status(self):
         if self.gesture == "missing":
             return "NO HAND"
-        if self.mode == "point" and self.gesture in {"aim", "pinch"}:
+        if self.mode in {"point", "scroll"} and self.gesture in {"aim", "pinch"}:
             return "CLICK READY" if self.click_ready else "CLICKED"
         if self.mode == "point":
             return "POINTER"
@@ -275,6 +275,8 @@ class TrackpadScroll:
     STOP_SPEED = 0.05  # camera heights per second, below this the hand is "still"
     STOP_HOLD = 0.15   # stay still this long to stop and need the deadzone again
     GAP = 0.25         # if updates stop this long (pose flicker), restart from here
+    # Faster hand movement scrolls further: x1 at or below SLOW, up to x3.5 at FAST.
+    ACCEL_SLOW, ACCEL_FAST, ACCEL_MAX = 0.15, 0.8, 3.5  # camera heights per second
 
     def __init__(self, pixels_per_height):
         self.pixels_per_height = pixels_per_height
@@ -324,7 +326,8 @@ class TrackpadScroll:
         else:
             self.still_since = None
 
-        return -moved * self.pixels_per_height
+        boost = 1 + (self.ACCEL_MAX - 1) * smoothstep(self.ACCEL_SLOW, self.ACCEL_FAST, abs(self.velocity))
+        return -moved * self.pixels_per_height * boost
 
 
 class ScrollEmitter:
@@ -386,8 +389,8 @@ class TrackpadController:
         scroll = 0.0
         if action == "scroll":
             scroll = self.scroller.update(scroll_height, now)
-        elif self.gate.mode != "scroll":
-            self.scroller.reset()
+        elif self.gate.mode != "scroll" or self.gate.gesture in {"aim", "pinch"}:
+            self.scroller.reset()  # no scrolling while the thumb reaches for a click
         # While the scroll mode is held through a short pose flicker, keep the
         # scroll reference; TrackpadScroll.GAP restarts it after a long pause.
         return ("click" if action == "click" else None), move_to, scroll
@@ -452,17 +455,19 @@ def classify(landmarks, *, trackpad=False, scrolling=False, pinched=False):
             middle = "extended"
         if ring == "extended" or pinky == "extended":
             return "neutral"
+        # Thumb to index wins over the finger count, so a click works both with the
+        # index finger alone and with the two-finger (pointer held) pose.
+        ratio = pinch_ratio(points)
+        if ratio < (PINCH_RELEASE if pinched else PINCH_ENTER):
+            return "pinch"
+        if ratio < AIM_RATIO:
+            return "aim"
         if index == "extended" and middle == "extended":
             return "scroll"
         if scrolling and "folded" not in (index, middle):
             return "scroll"  # one finger briefly unclear: stay in scroll, never jump to pointer
         if middle == "extended":
             return "neutral"
-        ratio = pinch_ratio(points)
-        if ratio < (PINCH_RELEASE if pinched else PINCH_ENTER):
-            return "pinch"
-        if ratio < AIM_RATIO:
-            return "aim"
         return "point" if index == "extended" else "neutral"
 
     fingers = [
@@ -489,6 +494,7 @@ STATUS_COLORS = {  # BGR
     "WAIT": (130, 130, 130),
     "POINTER": (80, 200, 80),
     "SCROLL": (230, 150, 40),
+    "HOLD": (230, 150, 40),
     "CLICK READY": (0, 210, 240),
     "CLICKED": (0, 140, 255),
     "ACTIVE": (80, 200, 80),
@@ -580,7 +586,7 @@ def main():
     last_action = "-"
     keys = {"next": "right", "back": "left", "play": "space"}
 
-    scroll_base = 1800 if not args.control or pixel_scroll else 40
+    scroll_base = 2400 if not args.control or pixel_scroll else 50
     controller = TrackpadController(
         PointerMapper(screen_size, args.pointer, args.pointer_speed),
         TrackpadScroll(scroll_base * args.scroll_speed),
@@ -671,7 +677,12 @@ def main():
                     status = controller.status
                     if scroll:
                         scroll_direction, scroll_shown_at = ("UP" if scroll > 0 else "DOWN"), now
-                    detail = scroll_direction if status == "SCROLL" and now - scroll_shown_at < 0.2 else ""
+                    detail = ""
+                    if status == "SCROLL":
+                        if now - scroll_shown_at < 0.2:
+                            detail = scroll_direction
+                        else:
+                            status = "HOLD"
                     mode = "DOCUMENT" if args.control else "PREVIEW DOCUMENT"
                     lines = [
                         f"{mode} | pose: {gesture} | last: {last_action}",

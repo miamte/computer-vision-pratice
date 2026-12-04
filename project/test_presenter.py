@@ -82,9 +82,20 @@ class ClickTests(unittest.TestCase):
         c = make_controller()
         clicks, _, _, _ = run(c, hold("pinch", 1.0))
         self.assertEqual(clicks, 0)
+
+    def test_click_in_two_finger_hold_pose(self):
         c = make_controller()
-        clicks, _, _, _ = run(c, hold("scroll", 0.5) + hold("pinch", 1.0))
-        self.assertEqual(clicks, 0)
+        frames = hold("scroll", 0.5) + hold("aim", 0.1) + hold("pinch", 1.0) + hold("scroll", 0.2) + hold("pinch", 0.3)
+        clicks, moves, _, _ = run(c, frames)
+        self.assertEqual(clicks, 2)
+        self.assertFalse(moves)
+
+    def test_no_scroll_while_reaching_for_click(self):
+        c = make_controller()
+        frames = hold("scroll", 0.5)
+        frames += sweep("aim", 0.3, 0.5, 0.4) + sweep("pinch", 0.3, 0.4, 0.3) + hold("scroll", 0.3, height=0.3)
+        _, _, total, _ = run(c, frames)
+        self.assertEqual(total, 0)
 
 
 class PointerTests(unittest.TestCase):
@@ -169,9 +180,20 @@ class ScrollTests(unittest.TestCase):
                       + hold("scroll", 0.6, fps, height=0.3))
             _, _, total, _ = run(c, frames, fps)
             totals.append(total)
-        expected = (0.2 - TrackpadScroll.DEADZONE) * 1800
+        minimum = (0.2 - TrackpadScroll.DEADZONE) * 1800  # without acceleration
         for total in totals:
-            self.assertAlmostEqual(total, expected, delta=0.06 * expected)
+            self.assertGreater(total, minimum)
+            self.assertAlmostEqual(total, totals[1], delta=0.08 * totals[1])
+
+    def test_fast_movement_scrolls_further(self):
+        results = []
+        for seconds in (1.5, 0.25):
+            c = make_controller()
+            _, _, total, _ = run(c, hold("scroll", 0.3) + sweep("scroll", seconds, 0.5, 0.35) + hold("scroll", 0.5, height=0.35))
+            results.append(total)
+        slow, fast = results
+        self.assertAlmostEqual(slow, (0.15 - TrackpadScroll.DEADZONE) * 1800, delta=0.1 * slow)
+        self.assertGreater(fast, 2 * slow)
 
     def test_direction(self):
         c = make_controller()
@@ -264,6 +286,10 @@ class GateTests(unittest.TestCase):
         self.assertEqual(g.status, "CLICKED")
         g.update("scroll", 0.5)
         g.update("scroll", 0.7)
+        self.assertEqual(g.status, "SCROLL")
+        g.update("aim", 0.75)
+        self.assertEqual(g.status, "CLICK READY")
+        g.update("scroll", 0.8)
         self.assertEqual(g.status, "SCROLL")
         g.update("missing", 0.8)
         self.assertEqual(g.status, "NO HAND")
