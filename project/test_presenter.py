@@ -160,48 +160,60 @@ class PointerTests(unittest.TestCase):
 
 
 class ScrollTests(unittest.TestCase):
-    def test_distance_similar_across_fps(self):
+    def test_keeps_scrolling_while_hand_held_above(self):
+        c = make_controller()
+        frames = hold("scroll", 0.3) + sweep("scroll", 0.3, 0.5, 0.35) + hold("scroll", 2.0, height=0.35)
+        _, _, _, scrolls = run(c, frames)
+        late = scrolls[-30:]  # the last second, hand held still above the center
+        self.assertTrue(all(s > 0 for s in late))
+        per_second = (0.15 - TrackpadScroll.DEADZONE) * TrackpadScroll.RATE * 1800
+        self.assertAlmostEqual(sum(late), per_second, delta=0.05 * per_second)
+
+    def test_further_is_faster(self):
+        speeds = []
+        for height in (0.42, 0.3):
+            c = make_controller()
+            _, _, _, scrolls = run(c, hold("scroll", 0.3) + sweep("scroll", 0.2, 0.5, height)
+                                   + hold("scroll", 1.0, height=height))
+            speeds.append(sum(scrolls[-15:]))
+        self.assertGreater(speeds[1], 2 * speeds[0])
+
+    def test_speed_similar_across_fps(self):
         totals = []
         for fps in (15, 30, 60):
             c = make_controller()
-            frames = (hold("scroll", 0.3, fps)
-                      + sweep("scroll", 0.4, 0.5, 0.3, fps)
-                      + hold("scroll", 0.6, fps, height=0.3))
+            frames = (hold("scroll", 0.3, fps) + sweep("scroll", 0.3, 0.5, 0.35, fps)
+                      + hold("scroll", 1.5, fps, height=0.35))
             _, _, total, _ = run(c, frames, fps)
             totals.append(total)
-        expected = (0.2 - TrackpadScroll.DEADZONE) * 1800
-        for total in totals:
-            self.assertAlmostEqual(total, expected, delta=0.06 * expected)
+        self.assertLess((max(totals) - min(totals)) / max(totals), 0.08)
 
     def test_direction(self):
         c = make_controller()
-        _, _, up, _ = run(c, hold("scroll", 0.3) + sweep("scroll", 0.4, 0.5, 0.3))
+        _, _, up, _ = run(c, hold("scroll", 0.3) + sweep("scroll", 0.4, 0.5, 0.3) + hold("scroll", 0.3, height=0.3))
         c = make_controller()
-        _, _, down, _ = run(c, hold("scroll", 0.3) + sweep("scroll", 0.4, 0.5, 0.7))
+        _, _, down, _ = run(c, hold("scroll", 0.3) + sweep("scroll", 0.4, 0.5, 0.7) + hold("scroll", 0.3, height=0.7))
         self.assertGreater(up, 0)   # hand up -> scroll up (positive)
         self.assertLess(down, 0)
 
-    def test_tremor_does_not_scroll(self):
+    def test_tremor_near_center_does_not_scroll(self):
         rng = random.Random(2)
         c = make_controller()
-        frames = [("scroll", (0.5, 0.5), 0.5 + rng.uniform(-0.005, 0.005)) for _ in range(150)]
+        frames = [("scroll", (0.5, 0.5), 0.5 + rng.uniform(-0.02, 0.02)) for _ in range(150)]
         _, _, _, scrolls = run(c, frames)
         self.assertEqual(sum(abs(s) for s in scrolls), 0)
 
-    def test_tremor_after_a_scroll_stops(self):
-        rng = random.Random(3)
+    def test_back_to_center_stops(self):
         c = make_controller()
-        frames = hold("scroll", 0.3) + sweep("scroll", 0.4, 0.5, 0.3)
-        settle = 15  # 0.5 s to come to rest
-        frames += [("scroll", (0.5, 0.5), 0.3 + rng.uniform(-0.004, 0.004)) for _ in range(settle + 60)]
+        frames = hold("scroll", 0.3) + sweep("scroll", 0.3, 0.5, 0.35) + hold("scroll", 0.5, height=0.35)
+        frames += sweep("scroll", 0.3, 0.35, 0.5) + hold("scroll", 1.0, height=0.5)
         _, _, _, scrolls = run(c, frames)
-        tail = scrolls[-60:]
-        self.assertEqual(sum(abs(s) for s in tail), 0)
+        self.assertEqual(sum(abs(s) for s in scrolls[-20:]), 0)
 
     def test_stops_when_pose_released(self):
         c = make_controller()
-        frames = hold("scroll", 0.3) + sweep("scroll", 0.3, 0.5, 0.35)
-        frames += [("neutral", (0.5, 0.5), 0.35 - 0.01 * i) for i in range(30)]
+        frames = hold("scroll", 0.3) + sweep("scroll", 0.3, 0.5, 0.35) + hold("scroll", 0.3, height=0.35)
+        frames += [("neutral", (0.5, 0.5), 0.35) for _ in range(30)]
         _, _, _, scrolls = run(c, frames)
         self.assertEqual(sum(abs(s) for s in scrolls[-24:]), 0)
 
@@ -210,7 +222,7 @@ class ScrollTests(unittest.TestCase):
         frames = hold("scroll", 0.3) + sweep("scroll", 0.3, 0.5, 0.4)
         frames += hold("missing", 0.5, tip=None, height=None)
         start = len(frames)
-        frames += hold("scroll", 0.6, height=0.8)  # comes back much lower, holding still
+        frames += hold("scroll", 0.6, height=0.8)  # comes back much lower: that is the new center
         _, _, _, scrolls = run(c, frames)
         self.assertEqual(sum(abs(s) for s in scrolls[start:]), 0)
 

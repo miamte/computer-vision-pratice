@@ -263,17 +263,18 @@ class PointerMapper:
 
 
 class TrackpadScroll:
-    """Turn vertical hand movement into scroll pixels.
+    """Joystick-style scroll: hold the open hand above or below where it started.
 
-    The amount is proportional to hand displacement (not to frames), so the
-    same movement scrolls about the same distance at any FPS. Small tremor
-    inside DEADZONE is ignored, and scrolling stops when the hand stops.
+    The hand height when the scroll pose begins is the center. Inside DEADZONE
+    nothing happens; beyond it the page keeps scrolling while the hand stays
+    there, faster the further the hand is from the center. Speed is per second,
+    so it is the same at any FPS. Lower the hand back to the center to stop.
     """
 
-    SMOOTHING = 0.04   # seconds, low-pass time constant for the hand height
-    DEADZONE = 0.012   # fraction of camera height to move before scrolling starts
-    STOP_SPEED = 0.05  # camera heights per second, below this the hand is "still"
-    STOP_HOLD = 0.15   # stay still this long to stop and need the deadzone again
+    SMOOTHING = 0.06   # seconds, low-pass time constant for the hand height
+    DEADZONE = 0.04    # fraction of camera height around the center with no scroll
+    RATE = 6.0         # speed = RATE * offset beyond the deadzone, in heights per second
+    MAX_OFFSET = 0.25  # offsets beyond this do not scroll any faster
     GAP = 0.25         # if updates stop this long (pose flicker), restart from here
 
     def __init__(self, pixels_per_height):
@@ -284,9 +285,6 @@ class TrackpadScroll:
         self.height = None
         self.time = None
         self.anchor = None
-        self.velocity = 0.0
-        self.moving = False
-        self.still_since = None
 
     def update(self, height, now=None):
         """Return the scroll amount for this frame; positive scrolls up."""
@@ -303,28 +301,12 @@ class TrackpadScroll:
 
         dt = max(1e-3, now - self.time)
         self.time = now
-        previous = self.height
         self.height += (1 - exp(-dt / self.SMOOTHING)) * (height - self.height)
-        moved = self.height - previous
-        self.velocity += (1 - exp(-dt / 0.10)) * (moved / dt - self.velocity)
-
-        if not self.moving:
-            offset = self.height - self.anchor
-            if abs(offset) <= self.DEADZONE:
-                return 0.0
-            self.moving = True
-            self.still_since = None
-            moved = offset - (self.DEADZONE if offset > 0 else -self.DEADZONE)
-        elif abs(self.velocity) < self.STOP_SPEED:
-            if self.still_since is None:
-                self.still_since = now
-            elif now - self.still_since >= self.STOP_HOLD:
-                self.moving = False
-                self.anchor = self.height
-        else:
-            self.still_since = None
-
-        return -moved * self.pixels_per_height
+        offset = self.anchor - self.height  # camera y grows downward: hand up is positive
+        excess = min(self.MAX_OFFSET, abs(offset)) - self.DEADZONE
+        if excess <= 0:
+            return 0.0
+        return (1 if offset > 0 else -1) * excess * self.RATE * self.pixels_per_height * dt
 
 
 class ScrollEmitter:
@@ -445,22 +427,24 @@ def classify(landmarks, *, trackpad=False, scrolling=False, pinched=False):
         return "neutral"
 
     if trackpad:
-        index, middle, ring, pinky = (finger_state(points, tip) for tip in (8, 12, 16, 20))
+        states = [finger_state(points, tip) for tip in (8, 12, 16, 20)]
         # A straight middle finger can look shorter when angled toward the camera.
         middle_length = sum(dist(points[j], points[j + 1]) for j in range(9, 12))
         if middle_length > 0 and dist(points[9], points[12]) > 0.90 * middle_length:
-            middle = "extended"
-        if ring == "extended" or pinky == "extended":
-            return "neutral"
-        if index == "extended" and middle == "extended":
-            return "scroll"
-        if scrolling and "folded" not in (index, middle):
+            states[1] = "extended"
+        index, middle, ring, pinky = states
+        if all(state == "extended" for state in states):
+            return "scroll"  # open palm
+        if scrolling and "folded" not in states:
             return "scroll"  # one finger briefly unclear: stay in scroll, never jump to pointer
-        if middle == "extended":
+        if ring == "extended" or pinky == "extended":
             return "neutral"
         ratio = pinch_ratio(points)
         if ratio < (PINCH_RELEASE if pinched else PINCH_ENTER):
             return "pinch"
+        if middle == "extended":
+            # Index and middle up (V): freeze the pointer, ready to click.
+            return "aim" if index == "extended" else "neutral"
         if ratio < AIM_RATIO:
             return "aim"
         return "point" if index == "extended" else "neutral"
@@ -539,7 +523,7 @@ def main():
     parser.add_argument("--camera", type=int, default=0)
     parser.add_argument("--model", type=Path, default=Path(__file__).with_name("hand_landmarker.task"))
     parser.add_argument("--control", action="store_true", help="Send input to the frontmost application")
-    parser.add_argument("--scroll", action="store_true", help="Trackpad gestures: one finger to point, two to scroll")
+    parser.add_argument("--scroll", action="store_true", help="Trackpad gestures: one finger to point, V to aim, pinch to click, open palm to scroll")
     parser.add_argument("--pointer-speed", type=float, default=1.0,
                         help="Pointer sensitivity multiplier for --scroll (default 1.0)")
     parser.add_argument("--scroll-speed", type=float, default=1.0,
@@ -640,7 +624,7 @@ def main():
                     tip_xy = scroll_height = current = None
                     if hand is not None:
                         tip_xy = (tip.x, tip.y)
-                        scroll_height = (tip.y + hand[12].y) / 2
+                        scroll_height = hand[9].y  # middle of the palm
                     if args.control and controller.pointer.anchor is None and gesture == "point":
                         current = pyautogui.position()
                     action, move_to, scroll = controller.update(now, gesture, tip_xy, scroll_height, current)
