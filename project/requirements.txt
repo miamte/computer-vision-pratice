@@ -1,3 +1,5 @@
 mediapipe==1.2.3
 opencv-contrib-python==5.0.0.93
 pyautogui==0.9.54
+# presenter.py가 직접 불러오는 픽셀 스크롤용 모듈 (pyautogui가 macOS에서 함께 설치하지만 명시)
+pyobjc-framework-Quartz; sys_platform == "darwin"
